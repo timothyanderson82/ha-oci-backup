@@ -4,6 +4,7 @@ This module deliberately has no Home Assistant imports so that the standalone
 smoke test in scripts/ can use exactly the same client settings.
 """
 
+import inspect
 import re
 import ssl
 
@@ -15,6 +16,7 @@ from aiobotocore.session import AioSession
 
 NAMESPACE_PATTERN = re.compile(r"^[a-z0-9]+$")
 REGION_PATTERN = re.compile(r"^[a-z]+(-[a-z]+)+-\d+$")
+_ASYNC_CREATE_CONNECTOR = inspect.iscoroutinefunction(AIOHTTPSession._create_connector)
 
 
 def build_endpoint(namespace: str, region: str) -> str:
@@ -30,14 +32,28 @@ def _session_with_ssl_context(ssl_context: ssl.SSLContext) -> type[AIOHTTPSessio
     """
 
     class _PreloadedSSLSession(AIOHTTPSession):
-        def _create_connector(self, proxy_url):
-            if proxy_url or not self._verify:
-                return super()._create_connector(proxy_url)
+        def _preloaded_connector(self) -> aiohttp.TCPConnector:
             return aiohttp.TCPConnector(
                 limit=self._max_pool_connections,
                 ssl=ssl_context,
                 **self._connector_args,
             )
+
+        # aiobotocore 3.10 made _create_connector a coroutine (it is awaited);
+        # older versions call it directly. Match whichever is installed.
+        if _ASYNC_CREATE_CONNECTOR:
+
+            async def _create_connector(self, proxy_url):
+                if proxy_url or not self._verify:
+                    return await super()._create_connector(proxy_url)
+                return self._preloaded_connector()
+
+        else:
+
+            def _create_connector(self, proxy_url):
+                if proxy_url or not self._verify:
+                    return super()._create_connector(proxy_url)
+                return self._preloaded_connector()
 
     return _PreloadedSSLSession
 
